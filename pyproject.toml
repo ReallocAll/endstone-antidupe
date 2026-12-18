@@ -9,7 +9,7 @@ description = "Bundle and high-risk container anti-dupe protection for Endstone"
 readme = "README.md"
 license = "GPL-3.0-only"
 requires-python = ">=3.12"
-dependencies = ["bedrock-protocol>=0.5.0"]
+dependencies = ["bedrock-protocol>=0.5.1"]
 authors = [{ name = "ReallocAll" }]
 keywords = ["minecraft", "bedrock", "bds", "endstone", "antidupe", "bundle"]
 classifiers = [

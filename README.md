@@ -35,7 +35,7 @@ Normal dimension transfers and routine guard packet drops are silent. Exceptiona
 
 Completion release relies on the server's dimension-change AFTER event finishing synchronous native cleanup before the next scheduler heartbeat. This is bounded containment, not a repair of the native server bug or universal save-state introspection. Same-dimension respawn and independent server-generated item drops are **not proven covered**.
 
-`/antidupe reload` preserves active transfers and quarantines for the same online connections, even when new protection is disabled in configuration. Container cleanup cannot release them. Enabling the plugin with already-online players on a supported protocol quarantines and schedules kicks for those sessions to obtain fresh known joins; a full server restart is preferred. Protection cannot be guaranteed while the plugin is disabled. AntiDupe uses bedrock-protocol>=0.5.0, selecting an exact or nearest lower codec. Unrecognized or malformed frames cannot establish safe movement; update the codec library for new server releases.
+`/antidupe reload` preserves active transfers and quarantines for the same online connections, even when new protection is disabled in configuration. Container cleanup cannot release them. Enabling the plugin with already-online players on a supported protocol quarantines and schedules kicks for those sessions to obtain fresh known joins; a full server restart is preferred. Protection cannot be guaranteed while the plugin is disabled. AntiDupe uses bedrock-protocol>=0.5.1, selecting an exact or nearest lower codec. Unrecognized or malformed frames cannot establish safe movement; update the codec library for new server releases.
 
 ## Commands
 
