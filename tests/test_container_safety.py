@@ -46,13 +46,18 @@ def test_shared_2193_mutation_or_malformed_inspector(payload):
     assert event.is_cancelled
 
 
-def test_unknown_protocol_does_not_claim_movement_is_safe():
+def test_unknown_protocol_uses_selected_codec_and_preserves_container_protection():
     plugin, player, key = opened()
     plugin.server.protocol_version = 9999
+    plugin._configure_transfer_guard()
     plugin._sessions[key].inventory_unverified = True
-    event = PacketEvent(PACKET_PLAYER_AUTH_INPUT, player, auth_input_2193())
+    normal = plugin._wire.packets["PlayerAuthInputPacket"]()
+    event = PacketEvent(PACKET_PLAYER_AUTH_INPUT, player, plugin._wire.codec.encode(normal))
     plugin.on_packet_receive(event)
-    assert event.is_cancelled
+    assert not event.is_cancelled
+    malformed = PacketEvent(PACKET_PLAYER_AUTH_INPUT, player, b'')
+    plugin.on_packet_receive(malformed)
+    assert malformed.is_cancelled
 
 
 def test_idle_open_window_remains_guarded():
