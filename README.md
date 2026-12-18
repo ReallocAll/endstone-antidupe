@@ -6,7 +6,7 @@ AntiDupe is an Endstone plugin that limits Bedrock Edition Bundle/container dupl
 
 **Version:** 0.2.7
 
-**Requirements:** Python >=3.11; Endstone API 0.11 (as declared by the plugin). The CI compatibility matrix targets CPython 3.11–3.15.
+**Requirements:** CPython >=3.12; Endstone API 0.11 (as declared by the plugin). The CI compatibility matrix targets CPython 3.12–3.15.
 
 **License:** GPL-3.0-only.
 
@@ -17,7 +17,7 @@ AntiDupe is an Endstone plugin that limits Bedrock Edition Bundle/container dupl
 - Correlates ContainerOpen (46) with InventoryContent/InventorySlot (49, 50) by container ID to correlate suspicion.
 - Quarantines suspicious windows without automatically replacing blocks. Item metadata text is not typed Bundle identity.
 - Keeps irrelevant packet callbacks inexpensive; optional performance counters are disabled by default.
-- On protocols **2193 and 2225**, immediately guards an outbound ChangeDimension (61) until the matching server dimension-completion event and one subsequent scheduler tick. Standalone inventory packets (30, 147) are blocked even without a container session.
+- Using the server's selected protocol codec, immediately guards an outbound ChangeDimension (61) until the matching server dimension-completion event and one subsequent scheduler tick. Standalone inventory packets (30, 147) are blocked even without a container session.
 
 Protected containers include hoppers, droppers, dispensers, furnaces, smokers, brewing stands, and crafters; hopper minecarts are also guarded. This is a targeted mitigation, **not** a universal anti-dupe solution.
 
@@ -27,7 +27,7 @@ Download the release wheel or build it locally, then install it in the Python en
 
 ## Dimension-transfer protection
 
-The dimension-transfer guard contains the observed unfinished cross-dimension transfer path using public Endstone events only. While waiting it allows Disconnect (5), Respawn (45), NetworkStackLatency (115), selected PlayerAction (36) transition actions (7, 14, 30, 38), validated ServerboundLoadingScreen (312) start/end frames with an optional uint32 ID, validated terrain-loading requests (RequestChunkRadius 69, ClientCacheBlobStatus 135, SubChunkRequest 175), and PlayerAuthInput (144) movement with no actionable flags or embedded mutations. Unknown packet IDs are denied. The protocol-2193/2225 parser independently checks the three mutation optionals, so omitting their declared flags cannot bypass protection. Terrain-loading requests, loading-screen start/end frames, client movement, standing still, teleport ACKs, and player validity are not proof that a transfer completed.
+The dimension-transfer guard contains the observed unfinished cross-dimension transfer path using public Endstone events only. While waiting it allows Disconnect (5), Respawn (45), NetworkStackLatency (115), selected PlayerAction (36) transition actions (7, 14, 30, 38), validated ServerboundLoadingScreen (312) start/end frames with an optional uint32 ID, validated terrain-loading requests (RequestChunkRadius 69, ClientCacheBlobStatus 135, SubChunkRequest 175), and PlayerAuthInput (144) movement with no actionable flags or embedded mutations. Unknown packet IDs are denied. The typed decoder independently checks mutation fields, so omitting their declared flags cannot bypass protection. Terrain-loading requests, loading-screen start/end frames, client movement, standing still, teleport ACKs, and player validity are not proof that a transfer completed.
 
 After the configured timeout, the connection is quarantined immediately: **all** inbound application packets are cancelled, and a kick for that exact connection is scheduled for the next tick. A replacement connection is not the target of the deferred kick. The plugin reasserts uncancelled kicks for quarantined sessions at HIGHEST priority, but public APIs cannot guarantee disconnection. If the player remains online after the kick, the plugin logs that fact and keeps quarantine until PlayerQuitEvent. A timeout is **not unique proof of a ghost player**; a slow or interrupted legitimate transfer can also time out.
 
@@ -35,7 +35,7 @@ Normal dimension transfers and routine guard packet drops are silent. Exceptiona
 
 Completion release relies on the server's dimension-change AFTER event finishing synchronous native cleanup before the next scheduler heartbeat. This is bounded containment, not a repair of the native server bug or universal save-state introspection. Same-dimension respawn and independent server-generated item drops are **not proven covered**.
 
-`/antidupe reload` preserves active transfers and quarantines for the same online connections, even when new protection is disabled in configuration. Container cleanup cannot release them. Enabling the plugin with already-online players on a supported protocol quarantines and schedules kicks for those sessions to obtain fresh known joins; a full server restart is preferred. Protection cannot be guaranteed while the plugin is disabled. Unsupported protocols disable the new transfer guard and emit a warning; an unsafe container window conservatively rejects PlayerAuthInput because absence of mutations cannot be proven for that revision.
+`/antidupe reload` preserves active transfers and quarantines for the same online connections, even when new protection is disabled in configuration. Container cleanup cannot release them. Enabling the plugin with already-online players on a supported protocol quarantines and schedules kicks for those sessions to obtain fresh known joins; a full server restart is preferred. Protection cannot be guaranteed while the plugin is disabled. AntiDupe uses bedrock-protocol>=0.5.0, selecting an exact or nearest lower codec. Unrecognized or malformed frames cannot establish safe movement; update the codec library for new server releases.
 
 ## Commands
 

@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from endstone_antidupe.constants import (
+from .helpers import (
     PACKET_CONTAINER_CLOSE,
     PACKET_INVENTORY_CONTENT,
     PACKET_INVENTORY_TRANSACTION,

@@ -4,7 +4,17 @@ from uuid import UUID
 
 from endstone_antidupe.config import Settings
 from endstone_antidupe.plugin import AntiDupe
+from endstone_antidupe.protocol import GuardWire
 from endstone_antidupe.state import Counters, PerfCounters
+
+
+_TEST_WIRE = GuardWire(2193)
+PACKET_CONTAINER_OPEN = _TEST_WIRE.container_open
+PACKET_CONTAINER_CLOSE = _TEST_WIRE.container_close
+PACKET_INVENTORY_CONTENT = _TEST_WIRE.inventory_content
+PACKET_INVENTORY_SLOT = _TEST_WIRE.inventory_slot
+PACKET_INVENTORY_TRANSACTION = _TEST_WIRE.inventory_transaction
+PACKET_PLAYER_AUTH_INPUT = _TEST_WIRE.auth_input
 
 
 class NullLogger:
@@ -145,6 +155,7 @@ def make_plugin(*, perf=False, settings=None):
     p._settings = settings or Settings(perf_counters=perf, alert_ops=False, log_attempts=False)
     p._perf_enabled = p._settings.perf_counters
     p.server = FakeServer()
+    p._wire = GuardWire(p.server.protocol_version)
     p.logger = NullLogger()
     p.data_folder = '/tmp/antidupe-test'
     return p

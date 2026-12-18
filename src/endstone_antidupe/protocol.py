@@ -1,142 +1,126 @@
 from __future__ import annotations
 
-from .constants import (
-    PACKET_INVENTORY_CONTENT,
-    PACKET_INVENTORY_SLOT,
-    TRANSFER_MUTATION_FLAGS,
-    TRANSFER_PLAYER_ACTIONS,
-)
+from types import ModuleType
 
+import bedrock_protocol as bp
+
+
+# These input semantics are known to be safe for an in-progress transfer.
+# Newly added or unrecognized actions are not assumed to be harmless.
+_SAFE_INPUT_NAMES = frozenset("""
+    ASCEND DESCEND NORTH_JUMP_DEPRECATED JUMP_DOWN SPRINT_DOWN CHANGE_HEIGHT
+    JUMPING AUTO_JUMPING_IN_WATER SNEAKING SNEAK_DOWN UP DOWN LEFT RIGHT
+    UP_LEFT UP_RIGHT WANT_UP WANT_DOWN WANT_DOWN_SLOW WANT_UP_SLOW SPRINTING
+    ASCEND_BLOCK DESCEND_BLOCK SNEAK_TOGGLE_DOWN PERSIST_SNEAK START_SPRINTING
+    STOP_SPRINTING START_SNEAKING STOP_SNEAKING START_SWIMMING STOP_SWIMMING
+    START_JUMPING START_GLIDING STOP_GLIDING HANDLED_TELEPORT EMOTING MISSED_SWING
+    START_CRAWLING STOP_CRAWLING START_FLYING STOP_FLYING CLIENT_ACK_SERVER_DATA
+    IS_IN_CLIENT_PREDICTED_VEHICLE PADDLING_LEFT PADDLING_RIGHT
+    BLOCK_BREAKING_DELAY_ENABLED HORIZONTAL_COLLISION VERTICAL_COLLISION
+    DOWN_LEFT DOWN_RIGHT IS_CAMERA_RELATIVE_MOVEMENT_ENABLED_DEPRECATED
+    IS_ROT_CONTROLLED_BY_MOVE_DIRECTION_DEPRECATED STOP_SPIN_ATTACK
+    IS_HOTBAR_ONLY_TOUCH JUMP_RELEASED_RAW JUMP_PRESSED_RAW JUMP_CURRENT_RAW
+    SNEAK_RELEASED_RAW SNEAK_PRESSED_RAW SNEAK_CURRENT_RAW INTERNAL_UPDATE
+""".split())
 _VARUINT32_MAX_BYTES = 5
 
 
-def _strict_varuint(data: bytes, offset: int, bits: int) -> tuple[int, int]:
-    """Bounded, canonical integers for the protocol-2193/2225 transfer guard only."""
-    value = 0
-    for shift in range(0, bits, 7):
-        if offset >= len(data):
-            raise ValueError("truncated integer")
-        byte = data[offset]
-        offset += 1
-        value |= (byte & 127) << shift
-        if value >= 1 << bits:
-            raise ValueError("integer overflow")
-        if not byte & 128:
-            if shift and byte == 0:
-                raise ValueError("overlong integer")
-            return value, offset
-    raise ValueError("unterminated integer")
+def select_codec(protocol: int) -> ModuleType:
+    revisions = {
+        int(name[1:]): codec
+        for name, codec in vars(bp).items()
+        if name.startswith("v") and name[1:].isdigit() and isinstance(codec, ModuleType)
+    }
+    selected = max((number for number in revisions if number <= protocol), default=None)
+    if selected is None:
+        raise ImportError("No Bedrock packet codec at or below the server protocol")
+    return revisions[selected]
 
 
-def _strict_varint(data: bytes, offset: int, bits: int = 32) -> tuple[int, int]:
-    value, offset = _strict_varuint(data, offset, bits)
-    return (value >> 1) ^ -(value & 1), offset
+class GuardWire:
+    """Select packet types and inspect complete control frames with the server codec."""
 
+    def __init__(self, protocol: int) -> None:
+        self.codec = select_codec(protocol)
+        self.packets = {packet.__name__: packet for packet in self.codec.packets.values()}
+        self.inventory_transaction = self.packets["InventoryTransactionPacket"].ID
+        self.container_open = self.packets["ContainerOpenPacket"].ID
+        self.container_close = self.packets["ContainerClosePacket"].ID
+        self.inventory_content = self.packets["InventoryContentPacket"].ID
+        self.inventory_slot = self.packets["InventorySlotPacket"].ID
+        self.auth_input = self.packets["PlayerAuthInputPacket"].ID
+        self.item_stack_request = self.packets["ItemStackRequestPacket"].ID
+        self.change_dimension = self.packets["ChangeDimensionPacket"].ID
+        self.player_action = self.packets["PlayerActionPacket"].ID
+        self.loading_screen = self.packets["ServerboundLoadingScreenPacket"].ID
+        self.direct_transactions = frozenset((self.inventory_transaction, self.item_stack_request))
+        self.send_relevant = frozenset((
+            self.container_open, self.container_close, self.inventory_content, self.inventory_slot,
+        ))
+        self.receive_relevant = self.direct_transactions | {self.container_close, self.auth_input}
+        self.liveness = frozenset(self.packets[name].ID for name in (
+            "DisconnectPacket", "RespawnPacket", "NetworkStackLatencyPacket",
+        ))
+        self.terrain = frozenset(self.packets[name].ID for name in (
+            "RequestChunkRadiusPacket", "ClientCacheBlobStatusPacket", "SubChunkRequestPacket",
+        ))
+        auth_type = self.packets["PlayerAuthInputPacket"]
+        self.safe_flags = frozenset(flag for flag in auth_type.InputData if flag.name in _SAFE_INPUT_NAMES)
+        self.safe_mask = sum(1 << int(flag) for flag in self.safe_flags)
 
-def change_dimension_target(payload: bytes) -> int | None:
-    try:
-        target, offset = _strict_varint(payload, 0)
-        offset += 12  # destination position
-        if len(payload) < offset + 2 or payload[offset] not in (0, 1) or payload[offset + 1] not in (0, 1):
+    def _decode(self, packet_id: int, payload: bytes):
+        try:
+            packet = self.codec.decode(self.codec.packets[packet_id], payload)
+            return packet if self.codec.encode(packet) == payload else None
+        except (bp.DecodeError, bp.EncodeError, TypeError, ValueError, OverflowError):
             return None
-        expected = offset + 2 + (4 if payload[offset + 1] else 0)
-        if len(payload) != expected:
+
+    def change_dimension_target(self, payload: bytes) -> int | None:
+        packet = self._decode(self.change_dimension, payload)
+        return int(packet.dimension_id) if packet is not None else None
+
+    def transfer_terrain_packet_allowed(self, packet_id: int, payload: bytes) -> bool:
+        return packet_id in self.terrain and self._decode(packet_id, payload) is not None
+
+    def transfer_loading_screen_allowed(self, payload: bytes) -> bool:
+        packet = self._decode(self.loading_screen, payload)
+        return packet is not None and getattr(
+            packet.serverbound_loading_screen_packet_type, "name", ""
+        ) in ("START_LOADING_SCREEN", "END_LOADING_SCREEN")
+
+    def transfer_player_action_allowed(self, payload: bytes) -> bool:
+        packet = self._decode(self.player_action, payload)
+        return packet is not None and getattr(packet.action, "name", "") in (
+            "RESPAWN", "CHANGE_DIMENSION_ACK", "HANDLED_TELEPORT", "SWAP_OFFHAND",
+        )
+
+    def transfer_auth_input_allowed(self, payload: bytes) -> bool:
+        packet = self._decode(self.auth_input, payload)
+        if packet is None:
+            return False
+        flags = packet.input_data
+        if isinstance(flags, int):
+            # Older layouts serialize optional actions only when flagged.
+            return flags & ~self.safe_mask == 0
+        return (
+            all(flag in self.safe_flags for flag in flags)
+            and packet.item_use_transaction is None
+            and packet.item_stack_request is None
+            and packet.player_block_actions is None
+        )
+
+    def inventory_sync_container_id(self, packet_id: int, payload: bytes) -> int | None:
+        # Only correlate the leading window ID of server-originated inventory
+        # frames. Do not require the heuristic item marker to decode as a known
+        # item stack, and never use this prefix as destructive-action evidence.
+        if not payload:
             return None
-        return target
-    except ValueError:
+        if packet_id == self.inventory_content:
+            parsed = _read_varuint(payload, 0, _VARUINT32_MAX_BYTES)
+            return parsed[0] if parsed is not None else None
+        if packet_id == self.inventory_slot:
+            return _read_int8(payload[0])
         return None
-
-
-def transfer_terrain_packet_allowed(packet_id: int, payload: bytes) -> bool:
-    try:
-        if packet_id == 69:
-            _, offset = _strict_varint(payload, 0)
-            return offset + 1 == len(payload)
-        if packet_id == 135:
-            missing_count, offset = _strict_varuint(payload, 0, 32)
-            if missing_count > (len(payload) - offset) // 8:
-                return False
-            offset += missing_count * 8
-            found_count, offset = _strict_varuint(payload, offset, 32)
-            if found_count > (len(payload) - offset) // 8:
-                return False
-            return offset + found_count * 8 == len(payload)
-        if packet_id == 175:
-            _, offset = _strict_varint(payload, 0)
-            count, offset = _strict_varuint(payload, offset, 32)
-            if count > (len(payload) - offset - 12) // 3:
-                return False
-            return offset + count * 3 + 12 == len(payload)
-        return False
-    except ValueError:
-        return False
-
-
-def transfer_loading_screen_allowed(payload: bytes) -> bool:
-    try:
-        packet_type, offset = _strict_varint(payload, 0)
-        if packet_type not in (1, 2):
-            return False
-        if offset >= len(payload) or payload[offset] not in (0, 1):
-            return False
-        return len(payload) == offset + 1 + (4 if payload[offset] else 0)
-    except ValueError:
-        return False
-
-
-def transfer_player_action_allowed(payload: bytes) -> bool:
-    try:
-        _, offset = _strict_varuint(payload, 0, 64)
-        action, offset = _strict_varint(payload, offset)
-        if action not in TRANSFER_PLAYER_ACTIONS:
-            return False
-        for _ in range(7):  # two BlockPos (six signed coordinates), then face
-            _, offset = _strict_varint(payload, offset)
-        return offset == len(payload)
-    except ValueError:
-        return False
-
-
-def transfer_auth_input_allowed(payload: bytes) -> bool:
-    """Prove all three independent mutation optionals absent in protocols 2193 and 2225.
-
-    The flags are an enum list, not a legacy bitset.
-    Movement, including zero displacement, is never evidence of completion.
-    """
-    try:
-        count, offset = _strict_varuint(payload, 32, 32)
-        if count > 66:
-            return False
-        for _ in range(count):
-            flag, offset = _strict_varint(payload, offset)
-            if not 0 <= flag < 66 or flag in TRANSFER_MUTATION_FLAGS:
-                return False
-        _, offset = _strict_varuint(payload, offset, 32)  # input mode
-        _, offset = _strict_varuint(payload, offset, 32)  # play mode
-        _, offset = _strict_varint(payload, offset)  # interaction model
-        offset += 8  # interact rotation
-        _, offset = _strict_varuint(payload, offset, 64)  # client tick
-        offset += 12  # position delta
-        # Presence is independent of flags. A present or invalid boolean denies
-        # immediately, without parsing any attacker-controlled action body.
-        for _ in range(3):
-            if offset >= len(payload) or payload[offset] != 0:
-                return False
-            offset += 1
-        if offset >= len(payload) or payload[offset] not in (0, 1):
-            return False
-        has_vehicle_rotation = payload[offset]
-        offset += 1 + (8 if has_vehicle_rotation else 0)
-        if offset >= len(payload) or payload[offset] not in (0, 1):
-            return False
-        has_predicted_vehicle = payload[offset]
-        offset += 1
-        if has_predicted_vehicle:
-            _, offset = _strict_varint(payload, offset, 64)
-        # Analog movement, camera orientation, raw movement: Vec2 + Vec3 + Vec2.
-        return offset + 28 == len(payload)
-    except ValueError:
-        return False
 
 
 def _read_varuint(data: bytes, offset: int, max_bytes: int) -> tuple[int, int] | None:
@@ -159,30 +143,12 @@ def _read_int8(value: int) -> int:
 
 
 def container_open_id(payload: bytes) -> int | None:
-    """Parse ContainerOpen.container_id for Bedrock protocol >= 1.26.14.
+    """Read the leading server-originated container window ID.
 
-    ContainerID is serialized as int8 in ContainerOpen.
+    ContainerID is serialized as int8 in ContainerOpen and ContainerClose.
     """
     if not payload:
         return None
     return _read_int8(payload[0])
 
 
-def inventory_sync_container_id(packet_id: int, payload: bytes) -> int | None:
-    """Return the target container id for InventoryContent/InventorySlot.
-
-    On protocols 2193 and 2225 (Bedrock 1.26.50/1.26.60):
-      * InventoryContent(49): ContainerID is encoded as uvarint32.
-      * InventorySlot(50): ContainerID is encoded as int8.
-    """
-    if not payload:
-        return None
-
-    if packet_id == PACKET_INVENTORY_CONTENT:
-        parsed = _read_varuint(payload, 0, _VARUINT32_MAX_BYTES)
-        return parsed[0] if parsed is not None else None
-
-    if packet_id == PACKET_INVENTORY_SLOT:
-        return _read_int8(payload[0])
-
-    return None

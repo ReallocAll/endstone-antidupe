@@ -2,7 +2,7 @@ import time
 from types import SimpleNamespace
 from uuid import UUID
 
-from endstone_antidupe.constants import (
+from .helpers import (
     PACKET_INVENTORY_CONTENT,
     PACKET_INVENTORY_TRANSACTION,
     PACKET_PLAYER_AUTH_INPUT,

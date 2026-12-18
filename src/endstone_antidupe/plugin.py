@@ -19,32 +19,8 @@ from endstone.event import (
 from endstone.plugin import Plugin
 
 from .config import Settings, load_settings
-from .constants import (
-    DIRECT_TRANSACTION_PACKET_IDS,
-    PACKET_CHANGE_DIMENSION,
-    PACKET_CONTAINER_CLOSE,
-    PACKET_CONTAINER_OPEN,
-    PACKET_PLAYER_AUTH_INPUT,
-    PACKET_PLAYER_ACTION,
-    PACKET_SERVERBOUND_LOADING_SCREEN,
-    RECEIVE_RELEVANT_PACKET_IDS,
-    RESTRICTED_BLOCK_CONTAINERS,
-    RESTRICTED_ENTITY_CONTAINERS,
-    SEND_RELEVANT_PACKET_IDS,
-    TRANSFER_LIVENESS_PACKET_IDS,
-    TRANSFER_PROTOCOL_VERSIONS,
-    TRANSFER_TERRAIN_PACKET_IDS,
-    is_bundle_type,
-)
-from .protocol import (
-    change_dimension_target,
-    container_open_id,
-    inventory_sync_container_id,
-    transfer_auth_input_allowed,
-    transfer_loading_screen_allowed,
-    transfer_player_action_allowed,
-    transfer_terrain_packet_allowed,
-)
+from .constants import RESTRICTED_BLOCK_CONTAINERS, RESTRICTED_ENTITY_CONTAINERS, is_bundle_type
+from .protocol import GuardWire, container_open_id
 from .state import (
     ContainerCandidate,
     ContainerSession,
@@ -262,7 +238,7 @@ class AntiDupe(Plugin):
             perf.packet_send_calls += 1
             perf.send_by_packet_id[packet_id] = perf.send_by_packet_id.get(packet_id, 0) + 1
 
-        if packet_id == PACKET_CHANGE_DIMENSION:
+        if packet_id == self._wire.change_dimension:
             # Cancelling delivery does not roll back the server's transfer.
             if not self._transfer_guard_enabled and not self._transfers:
                 return
@@ -283,7 +259,7 @@ class AntiDupe(Plugin):
         if not self._settings.enabled:
             return
 
-        if packet_id not in SEND_RELEVANT_PACKET_IDS:
+        if packet_id not in self._wire.send_relevant:
             if self._perf_enabled:
                 self._perf.send_fast_returns += 1
             return
@@ -296,12 +272,12 @@ class AntiDupe(Plugin):
 
         # Global-state guards avoid even event.player for relevant packet IDs when
         # there is no AntiDupe state that could consume them.
-        if packet_id == PACKET_CONTAINER_OPEN:
+        if packet_id == self._wire.container_open:
             if not self._candidates:
                 if self._perf_enabled:
                     self._perf.send_fast_returns += 1
                 return
-        elif packet_id == PACKET_CONTAINER_CLOSE:
+        elif packet_id == self._wire.container_close:
             if not self._sessions and not self._candidates:
                 if self._perf_enabled:
                     self._perf.send_fast_returns += 1
@@ -317,7 +293,7 @@ class AntiDupe(Plugin):
             return
         key = self._player_key(player)
 
-        if packet_id == PACKET_CONTAINER_CLOSE:
+        if packet_id == self._wire.container_close:
             session = self._sessions.get(key)
             if session is not None:
                 try:
@@ -329,7 +305,7 @@ class AntiDupe(Plugin):
             self._clear_session_state(key)
             return
 
-        if packet_id == PACKET_CONTAINER_OPEN:
+        if packet_id == self._wire.container_open:
             candidate = self._candidates.pop(key, None)
             if candidate is None:
                 return
@@ -364,7 +340,7 @@ class AntiDupe(Plugin):
             self._perf.payload_reads += 1
         try:
             payload = event.payload
-            sync_id = inventory_sync_container_id(packet_id, payload)
+            sync_id = self._wire.inventory_sync_container_id(packet_id, payload)
         except Exception:
             return
 
@@ -425,22 +401,22 @@ class AntiDupe(Plugin):
                 if record is not None:
                     if record.quarantined:
                         allowed = False  # No payload read in quarantine.
-                    elif packet_id in TRANSFER_LIVENESS_PACKET_IDS:
+                    elif packet_id in self._wire.liveness:
                         allowed = True
-                    elif packet_id in (PACKET_PLAYER_ACTION, PACKET_PLAYER_AUTH_INPUT):
+                    elif packet_id in (self._wire.player_action, self._wire.auth_input):
                         if self._perf_enabled:
                             self._perf.payload_reads += 1
-                        allowed = (transfer_player_action_allowed(event.payload)
-                                   if packet_id == PACKET_PLAYER_ACTION
-                                   else transfer_auth_input_allowed(event.payload))
-                    elif packet_id == PACKET_SERVERBOUND_LOADING_SCREEN:
+                        allowed = (self._wire.transfer_player_action_allowed(event.payload)
+                                   if packet_id == self._wire.player_action
+                                   else self._wire.transfer_auth_input_allowed(event.payload))
+                    elif packet_id == self._wire.loading_screen:
                         if self._perf_enabled:
                             self._perf.payload_reads += 1
-                        allowed = transfer_loading_screen_allowed(event.payload)
-                    elif packet_id in TRANSFER_TERRAIN_PACKET_IDS:
+                        allowed = self._wire.transfer_loading_screen_allowed(event.payload)
+                    elif packet_id in self._wire.terrain:
                         if self._perf_enabled:
                             self._perf.payload_reads += 1
-                        allowed = transfer_terrain_packet_allowed(packet_id, event.payload)
+                        allowed = self._wire.transfer_terrain_packet_allowed(packet_id, event.payload)
                     else:
                         allowed = False
                     if not allowed:
@@ -451,7 +427,7 @@ class AntiDupe(Plugin):
         if not self._settings.enabled:
             return
 
-        if packet_id not in RECEIVE_RELEVANT_PACKET_IDS:
+        if packet_id not in self._wire.receive_relevant:
             if self._perf_enabled:
                 self._perf.receive_fast_returns += 1
             return
@@ -459,7 +435,7 @@ class AntiDupe(Plugin):
         if self._perf_enabled:
             self._perf.receive_relevant += 1
 
-        if packet_id == PACKET_CONTAINER_CLOSE:
+        if packet_id == self._wire.container_close:
             if not self._sessions and not self._candidates:
                 if self._perf_enabled:
                     self._perf.receive_fast_returns += 1
@@ -475,7 +451,7 @@ class AntiDupe(Plugin):
             return
         key = self._player_key(player)
 
-        if packet_id == PACKET_CONTAINER_CLOSE:
+        if packet_id == self._wire.container_close:
             # Client intent is not proof that the native window closed. Wait
             # for the matching server close or a connection/dimension event.
             return
@@ -484,17 +460,15 @@ class AntiDupe(Plugin):
         if session is None:
             return
 
-        if packet_id == PACKET_PLAYER_AUTH_INPUT:
+        if packet_id == self._wire.auth_input:
             if not self._settings.guard_player_auth_input:
                 return
             if self._perf_enabled:
                 self._perf.payload_reads += 1
             try:
-                # Use the same revision-qualified inspector as transfer guard.
-                # Unsupported revisions and malformed frames cannot prove that
-                # the three independent mutation optionals are absent.
-                if (self.server.protocol_version in TRANSFER_PROTOCOL_VERSIONS
-                        and transfer_auth_input_allowed(event.payload)):
+                # Use the same typed inspector as the transfer guard. Malformed
+                # frames cannot prove that mutation fields are absent.
+                if self._wire.transfer_auth_input_allowed(event.payload):
                     return
             except Exception:
                 pass
@@ -518,7 +492,7 @@ class AntiDupe(Plugin):
             )
             return
 
-        if packet_id not in DIRECT_TRANSACTION_PACKET_IDS:
+        if packet_id not in self._wire.direct_transactions:
             return
         if not self._session_is_unsafe(player, session):
             return
@@ -655,14 +629,11 @@ class AntiDupe(Plugin):
 
     def _configure_transfer_guard(self) -> None:
         protocol = self.server.protocol_version
-        self._transfer_guard_enabled = (
-            self._settings.enabled and self._settings.guard_dimension_transfer
-            and protocol in TRANSFER_PROTOCOL_VERSIONS
-        )
-        if protocol not in TRANSFER_PROTOCOL_VERSIONS:
-            self.logger.warning(
-                f"[AntiDupe] Dimension transfer guard disabled: protocol {protocol} is unsupported; "
-                f"requires one of {sorted(TRANSFER_PROTOCOL_VERSIONS)}. Container protection is unchanged."
+        self._wire = GuardWire(protocol)
+        self._transfer_guard_enabled = self._settings.enabled and self._settings.guard_dimension_transfer
+        if self._wire.codec.VERSION != protocol:
+            self.logger.info(
+                f"[AntiDupe] Protocol {protocol}: using codec {self._wire.codec.VERSION} (best effort)."
             )
 
     def _transfer_is_current(self, key, token, record) -> bool:
@@ -670,7 +641,7 @@ class AntiDupe(Plugin):
 
     def _start_transfer(self, key: PlayerKey, payload: bytes) -> None:
         token = self._players[key]
-        record = DimensionTransfer(target=change_dimension_target(payload))
+        record = DimensionTransfer(target=self._wire.change_dimension_target(payload))
         self._transfers[key] = record
         self._stats.transfers_started += 1
         if record.target is None:

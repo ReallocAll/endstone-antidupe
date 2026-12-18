@@ -8,12 +8,12 @@ version = "0.2.7"
 description = "Bundle and high-risk container anti-dupe protection for Endstone"
 readme = "README.md"
 license = "GPL-3.0-only"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
+dependencies = ["bedrock-protocol>=0.5.0"]
 authors = [{ name = "ReallocAll" }]
 keywords = ["minecraft", "bedrock", "bds", "endstone", "antidupe", "bundle"]
 classifiers = [
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
@@ -39,7 +39,7 @@ packages = ["src/endstone_antidupe"]
 
 [tool.ruff]
 line-length = 120
-target-version = "py311"
+target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F"]

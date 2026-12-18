@@ -2,7 +2,7 @@ from uuid import UUID
 
 import pytest
 
-from endstone_antidupe.constants import (
+from .helpers import (
     PACKET_CONTAINER_OPEN,
     PACKET_INVENTORY_CONTENT,
     PACKET_PLAYER_AUTH_INPUT,

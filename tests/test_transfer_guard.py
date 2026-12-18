@@ -276,7 +276,7 @@ def test_malformed_start_quarantines(payload):
     assert player.name_reads == 1
 
 
-@pytest.mark.parametrize('protocol,enabled', [(2193, True), (2225, True), (2168, False)])
+@pytest.mark.parametrize('protocol,enabled', [(2168, True), (2193, True), (2225, True), (2259, True)])
 def test_enable_existing_online_requires_fresh_connection(protocol, enabled):
     plugin, player = make_plugin(), CountingPlayer(name='Alex')
     plugin.server.protocol_version = protocol
@@ -585,17 +585,16 @@ def test_supported_protocol_transfer_blocks_mutations_until_server_completion(pr
     assert not receive(plugin, player, 30).is_cancelled
 
 
-@pytest.mark.parametrize('protocol', [2168, 2226])
-def test_unsupported_protocol_still_disables_transfer_guard(protocol):
+@pytest.mark.parametrize('protocol', [2226, 2260])
+def test_future_protocol_uses_best_effort_codec_and_keeps_guard(protocol):
     plugin, player = make_plugin(), CountingPlayer()
     plugin.server.protocol_version = protocol
     plugin._configure_transfer_guard()
-    assert not plugin._transfer_guard_enabled
-    assert len(plugin.logger.messages) == 1
-    assert 'unsupported' in plugin.logger.messages[0][1]
+    assert plugin._transfer_guard_enabled
+    assert plugin._wire.codec.VERSION <= protocol
     start(plugin, player)
-    assert not plugin._transfers
-    assert not receive(plugin, player, 30).is_cancelled
+    assert plugin._transfers
+    assert receive(plugin, player, 30).is_cancelled
 
 
 @pytest.mark.parametrize('protocol', [2193, 2225])
